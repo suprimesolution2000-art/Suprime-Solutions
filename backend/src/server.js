@@ -20,6 +20,8 @@ const adminRoutes = require('./routes/adminRoutes');
 const appRoutes = require('./routes/appRoutes');
 
 const app = express();
+// Trust first reverse proxy (Render) so req.protocol === 'https' and req.ip is accurate
+app.set('trust proxy', 1);
 
 // Process-level uncaught exception handlers (B23)
 process.on('unhandledRejection', (reason, promise) => {

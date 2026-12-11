@@ -23,8 +23,8 @@ android {
         applicationId = "com.suprimesolutions.mobile_billing"
         minSdk = flutter.minSdkVersion
         targetSdk = 33
-        versionCode = 6
-        versionName = "1.0.6"
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
     }
 
     packaging {

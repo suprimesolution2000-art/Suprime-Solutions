@@ -146,7 +146,7 @@ class AppUpdateService {
                 releaseName: data['name'] ?? 'Version $version',
                 releaseNotes: data['body'] ?? '',
                 downloadUrl: apkAsset['browser_download_url'] ?? '',
-                apkSize: apkAsset['size'],
+                apkSize: apkAsset['size'] is num ? (apkAsset['size'] as num).toInt() : int.tryParse(apkAsset['size']?.toString() ?? ''),
                 publishedAt: data['published_at'],
               );
               if (isNewerVersion(AppConstants.appVersion, ghInfo.version)) {
@@ -155,7 +155,39 @@ class AppUpdateService {
             }
           }
         } catch (ghErr) {
-          debugPrint('[AppUpdateService] GitHub releases check error: $ghErr');
+          debugPrint('[AppUpdateService] GitHub API releases check error: $ghErr');
+        }
+      }
+
+      // 2b. Final fallback: follow github.com /releases/latest redirect (zero API rate limit)
+      if (updateInfo == null || !isNewerVersion(AppConstants.appVersion, updateInfo.version)) {
+        try {
+          final webRes = await _dio.head(
+            'https://github.com/suprimesolution2000-art/Suprime-Solutions/releases/latest',
+            options: Options(
+              followRedirects: false,
+              validateStatus: (status) => status != null && status < 400,
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 10),
+            ),
+          );
+          final loc = webRes.headers.value('location') ?? '';
+          final tagMatch = RegExp(r'/releases/tag/([^/?#]+)').firstMatch(loc);
+          if (tagMatch != null) {
+            final tagName = tagMatch.group(1)!.trim();
+            final version = tagName.replaceAll(RegExp(r'^v'), '');
+            if (isNewerVersion(AppConstants.appVersion, version)) {
+              updateInfo = AppUpdateInfo(
+                version: version,
+                tagName: tagName,
+                releaseName: 'Suprime Solutions $tagName',
+                releaseNotes: 'New update available with performance improvements and fixes.',
+                downloadUrl: 'https://github.com/suprimesolution2000-art/Suprime-Solutions/releases/download/$tagName/Suprime_Solutions_$tagName.apk',
+              );
+            }
+          }
+        } catch (webErr) {
+          debugPrint('[AppUpdateService] GitHub web redirect check error: $webErr');
         }
       }
 
@@ -228,31 +260,81 @@ class AppUpdateService {
     }
 
     final tempDir = await getTemporaryDirectory();
-    final savePath = '${tempDir.path}/Suprime_Solutions_${info.version}.apk';
+    final safeVersion = info.version.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
+    final savePath = '${tempDir.path}/Suprime_Solutions_$safeVersion.apk';
     final targetFile = File(savePath);
 
-    // If file already exists and size matches, install immediately
+    // Clean up older cached APKs so stale artifacts never accumulate
+    try {
+      await for (final entity in tempDir.list()) {
+        if (entity is File &&
+            entity.path.endsWith('.apk') &&
+            entity.path.contains('Suprime_Solutions_') &&
+            entity.path != savePath) {
+          try { await entity.delete(); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    Future<bool> isValidApkFile(File file) async {
+      if (!await file.exists()) return false;
+      final fileLength = await file.length();
+      if (fileLength <= 1000000) return false;
+      if (info.apkSize != null && info.apkSize! > 1000000 && fileLength != info.apkSize) {
+        return false;
+      }
+      // Verify standard Android APK / ZIP magic bytes ('PK')
+      try {
+        final raf = await file.open();
+        final header = await raf.read(2);
+        await raf.close();
+        return header.length == 2 && header[0] == 0x50 && header[1] == 0x4B;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // If file already exists and passes integrity & size verification, install immediately
     if (await targetFile.exists()) {
-      final fileLength = await targetFile.length();
-      if (info.apkSize != null && fileLength == info.apkSize) {
+      if (info.apkSize != null && info.apkSize! > 1000000 && await isValidApkFile(targetFile)) {
+        final fileLength = await targetFile.length();
         onProgress(fileLength, fileLength);
         await _installApk(savePath);
         return;
       } else {
-        await targetFile.delete();
+        try { await targetFile.delete(); } catch (_) {}
       }
     }
 
-    // Build prioritized list of download URLs (backend high-speed redirect first to prevent 504 timeouts)
+    // Build prioritized list of download URLs pinned to the exact release tag
+    final effectiveTag = info.tagName.isNotEmpty
+        ? (info.tagName.startsWith('v') ? info.tagName : 'v${info.tagName}')
+        : (info.version.isNotEmpty ? 'v${info.version.replaceAll(RegExp(r"^v"), "")}' : '');
+
     final List<String> candidateUrls = [];
-    final backendDownloadUrl = '${ApiClient.instance.baseUrl}/app/download';
-    
+    void addCandidate(String url) {
+      if (url.isNotEmpty && !candidateUrls.contains(url)) {
+        candidateUrls.add(url);
+      }
+    }
+
+    final backendDownloadUrl = effectiveTag.isNotEmpty
+        ? '${ApiClient.instance.baseUrl}/app/download?tag=${Uri.encodeComponent(effectiveTag)}'
+        : '${ApiClient.instance.baseUrl}/app/download';
+
     if (info.downloadUrl.isNotEmpty && info.downloadUrl.contains('/api/app/download')) {
-      candidateUrls.add(info.downloadUrl);
+      final pinnedUrl = (effectiveTag.isNotEmpty && !info.downloadUrl.contains('tag='))
+          ? '${info.downloadUrl}${info.downloadUrl.contains('?') ? '&' : '?'}tag=${Uri.encodeComponent(effectiveTag)}'
+          : info.downloadUrl;
+      addCandidate(pinnedUrl);
+      if (effectiveTag.isNotEmpty) {
+        addCandidate('https://github.com/suprimesolution2000-art/Suprime-Solutions/releases/download/$effectiveTag/Suprime_Solutions_$effectiveTag.apk');
+      }
     } else {
-      candidateUrls.add(backendDownloadUrl);
+      // Request tag-pinned backend CDN redirect first, then direct release asset URL
+      addCandidate(backendDownloadUrl);
       if (info.downloadUrl.isNotEmpty) {
-        candidateUrls.add(info.downloadUrl);
+        addCandidate(info.downloadUrl);
       }
     }
 
@@ -278,9 +360,16 @@ class AppUpdateService {
         );
 
         final downloadedFile = File(savePath);
-        if (await downloadedFile.exists() && (await downloadedFile.length()) > 1000000) {
+        if (await isValidApkFile(downloadedFile)) {
           downloadSuccess = true;
           break;
+        } else {
+          final actualLen = await downloadedFile.exists() ? await downloadedFile.length() : 0;
+          lastError = Exception('Downloaded APK integrity check failed ($actualLen bytes vs expected ${info.apkSize}).');
+          debugPrint('[AppUpdateService] Invalid/mismatched APK from $url: $lastError');
+          if (await downloadedFile.exists()) {
+            try { await downloadedFile.delete(); } catch (_) {}
+          }
         }
       } catch (err) {
         lastError = err;

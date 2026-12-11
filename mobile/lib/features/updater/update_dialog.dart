@@ -119,7 +119,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
       if (mounted) {
         setState(() {
-          _statusText = 'Opening installer...';
+          _isDownloading = false;
+          _statusText = 'Installer opened. Tap Install to finish updating.';
         });
       }
     } catch (e) {
@@ -285,6 +286,21 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.primary),
               ),
               const SizedBox(height: 16),
+            ] else if (_statusText.isNotEmpty && _errorMessage == null) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.blue.shade200),
+                ),
+                child: Text(
+                  _statusText,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.blue.shade900, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
             ],
 
             // Action Buttons
