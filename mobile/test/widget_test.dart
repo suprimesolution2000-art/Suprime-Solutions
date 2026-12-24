@@ -241,6 +241,10 @@ void main() {
   test('SyncService pendingCount and isSyncing state test', () {
     final sync = SyncService.instance;
     expect(sync.pendingCount, isA<int>());
+    expect(sync.pendingInvoicesCount, isA<int>());
+    expect(sync.pendingPaymentsCount, isA<int>());
+    expect(sync.pendingDeletionsCount, isA<int>());
+    expect(sync.pendingSummaryLabel, isNotEmpty);
     expect(sync.isSyncing, isFalse);
     expect(sync.status, isNot(SyncStatus.syncing));
   });

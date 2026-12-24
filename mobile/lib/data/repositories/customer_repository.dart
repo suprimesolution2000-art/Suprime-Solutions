@@ -381,6 +381,7 @@ class CustomerRepository {
     });
 
     try {
+      await SyncService.instance.checkPendingQueue();
       unawaited(SyncService.instance.synchronize(forceFullSync: false));
     } catch (_) {}
   }

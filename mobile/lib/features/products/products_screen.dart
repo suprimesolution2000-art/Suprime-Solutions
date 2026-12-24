@@ -273,9 +273,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
     if (confirmed == true && mounted) {
       await _repo.deleteProduct(product.uuid);
-      try {
-        await ApiClient.instance.deleteProduct(product.uuid);
-      } catch (_) {}
+      await SyncService.instance.tryDeleteRemoteAndClearTombstone(
+        keyPrefix: 'deleted_product_',
+        uuid: product.uuid,
+        remoteDelete: ApiClient.instance.deleteProduct,
+      );
       await _loadProducts();
       SyncService.instance.synchronize();
 

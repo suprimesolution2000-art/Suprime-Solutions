@@ -144,6 +144,7 @@ exports.pushSync = async (req, res, next) => {
 
         // Prevent older stale clients from re-cancelling restored server temporary bills
         if (isTemporary && existing && existing.status === 'finalized' && existing.active === true && (inv.status === 'cancelled' || inv.active === false)) {
+          if (inv.uuid) results.syncedInvoiceUuids.push(inv.uuid);
           continue;
         }
 
@@ -179,11 +180,13 @@ exports.pushSync = async (req, res, next) => {
             await existing.save();
             results.invoicesSynced++;
           }
+          if (inv.uuid) results.syncedInvoiceUuids.push(inv.uuid);
           continue;
         }
 
         // Ignore stale copies of an invoice that has already been cancelled/deleted.
         if (existing && (existing.status === 'cancelled' || existing.active === false)) {
+          if (inv.uuid) results.syncedInvoiceUuids.push(inv.uuid);
           continue;
         }
 
@@ -271,7 +274,8 @@ exports.pushSync = async (req, res, next) => {
                 { uuid: inv.uuid },
                 {
                   invoiceNumber: safeInvNumber,
-                  invoiceType: isTemporary ? 'temporary' : { $ne: 'temporary' }
+                  invoiceType: isTemporary ? 'temporary' : { $ne: 'temporary' },
+                  financialYear: safeFy
                 }
               ]
             });
@@ -468,12 +472,35 @@ exports.pushSync = async (req, res, next) => {
     // 3. Sync Payments (S2: Calculate authoritative totalPaid from recorded payments)
     for (const p of payments) {
       try {
+        if (!p || !p.uuid) continue;
         const existing = await Payment.findOne({ uuid: p.uuid });
         if (!existing) {
-          await Payment.create(p);
+          const targetInvoice = p.invoiceId ? await Invoice.findOne({ uuid: p.invoiceId }) : null;
+          if (targetInvoice && (targetInvoice.status === 'cancelled' || targetInvoice.active === false)) {
+            results.syncedPaymentUuids.push(p.uuid);
+            continue;
+          }
+
+          const numericAmount = Number(p.amount) || 0;
+          if (numericAmount < 0.01) {
+            results.syncedPaymentUuids.push(p.uuid);
+            continue;
+          }
+
+          const paymentData = {
+            ...p,
+            uuid: p.uuid,
+            invoiceId: (p.invoiceId && String(p.invoiceId).trim()) || `unlinked-${p.uuid}`,
+            invoiceNumber: (p.invoiceNumber && String(p.invoiceNumber).trim()) || (targetInvoice?.invoiceNumber || 'N/A'),
+            customerId: (p.customerId && String(p.customerId).trim()) || (targetInvoice?.customer?.uuid || `cust-${p.uuid}`),
+            customerName: (p.customerName && String(p.customerName).trim()) || (targetInvoice?.customer?.name || 'Walk-in Customer'),
+            receivedBy: (p.receivedBy && String(p.receivedBy).trim()) || (req.user ? req.user.name : 'Admin'),
+            amount: numericAmount
+          };
+
+          await Payment.create(paymentData);
 
           // Update invoice balance from actual payments sum to prevent double-counting
-          const targetInvoice = await Invoice.findOne({ uuid: p.invoiceId });
           if (targetInvoice && targetInvoice.status !== 'cancelled') {
             const allPayments = await Payment.find({ invoiceId: targetInvoice.uuid });
             const totalPaidSum = allPayments.reduce((acc, pay) => acc + (pay.amount || 0), 0);
@@ -488,8 +515,8 @@ exports.pushSync = async (req, res, next) => {
                 { uuid: targetInvoice.customer.uuid },
                 {
                   $inc: {
-                    totalPaid: Number(p.amount) || 0,
-                    outstandingBalance: -(Number(p.amount) || 0)
+                    totalPaid: numericAmount,
+                    outstandingBalance: -numericAmount
                   }
                 }
               );

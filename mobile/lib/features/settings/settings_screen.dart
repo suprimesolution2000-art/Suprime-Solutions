@@ -289,9 +289,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
                           child: Text(
-                            sync.pendingCount > 0
-                                ? '${sync.pendingCount} local ${sync.pendingCount == 1 ? "bill is" : "bills are"} waiting for internet to upload to cloud.'
-                                : 'All local bills are uploaded and synced with cloud.',
+                            sync.pendingBannerText,
                             style: TextStyle(
                               fontSize: 12,
                               color: sync.pendingCount > 0 ? Colors.amber.shade900 : AppColors.textMuted,
@@ -331,7 +329,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                       content: Text(
                                         sync.pendingCount == 0
                                             ? 'Sync successful! All data up to date.'
-                                            : '${sync.pendingCount} bills saved offline. Cloud server is waking up, please tap SYNC again in a few seconds.',
+                                            : 'Pending (${sync.pendingSummaryLabel}). Cloud server is waking up, please tap SYNC again in a few seconds.',
                                       ),
                                       backgroundColor: sync.pendingCount == 0 ? AppColors.paid : Colors.amber.shade900,
                                     ),

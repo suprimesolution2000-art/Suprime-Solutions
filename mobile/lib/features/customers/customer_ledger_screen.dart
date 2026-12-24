@@ -377,9 +377,11 @@ class _CustomerLedgerScreenState extends ConsumerState<CustomerLedgerScreen> wit
 
     if (confirmed == true && mounted) {
       await CustomerRepository().deleteCustomer(customer.uuid);
-      try {
-        await ApiClient.instance.deleteCustomer(customer.uuid);
-      } catch (_) {}
+      await SyncService.instance.tryDeleteRemoteAndClearTombstone(
+        keyPrefix: 'deleted_customer_',
+        uuid: customer.uuid,
+        remoteDelete: ApiClient.instance.deleteCustomer,
+      );
       SyncService.instance.synchronize();
       if (context.mounted) {
         final messenger = ScaffoldMessenger.of(context);

@@ -443,9 +443,7 @@ class _BillsScreenState extends ConsumerState<BillsScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        sync.isSyncing
-                            ? 'Syncing ${sync.pendingCount} local bills with cloud...'
-                            : '${sync.pendingCount} local ${sync.pendingCount == 1 ? "bill is" : "bills are"} waiting for internet to upload',
+                        sync.pendingBannerText,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -607,9 +605,11 @@ class _BillsScreenState extends ConsumerState<BillsScreen> {
     if (confirmed == true && mounted) {
       try {
         await InvoiceRepository().deleteInvoice(inv.uuid);
-        try {
-          await ApiClient.instance.deleteInvoice(inv.uuid);
-        } catch (_) {}
+        await SyncService.instance.tryDeleteRemoteAndClearTombstone(
+          keyPrefix: 'deleted_invoice_',
+          uuid: inv.uuid,
+          remoteDelete: ApiClient.instance.deleteInvoice,
+        );
 
         if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(

@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../database/app_database.dart';
 import '../models/product_model.dart';
+import '../../services/sync/sync_service.dart';
 
 class ProductRepository {
   final AppDatabase _db = AppDatabase.instance;
@@ -166,5 +167,8 @@ class ProductRepository {
         whereArgs: [productUuid],
       );
     });
+    try {
+      await SyncService.instance.checkPendingQueue();
+    } catch (_) {}
   }
 }

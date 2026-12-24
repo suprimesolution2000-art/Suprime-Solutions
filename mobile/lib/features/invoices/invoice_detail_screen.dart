@@ -7,6 +7,7 @@ import '../../data/models/invoice_model.dart';
 import '../../data/repositories/invoice_repository.dart';
 import '../../services/pdf/pdf_invoice_service.dart';
 import '../../services/api/api_client.dart';
+import '../../services/sync/sync_service.dart';
 import '../../providers/auth_provider.dart';
 import '../payments/record_payment_dialog.dart';
 import '../billing/create_bill_screen.dart';
@@ -91,11 +92,11 @@ class _InvoiceDetailScreenState extends ConsumerState<InvoiceDetailScreen> {
     if (confirmed == true) {
       try {
         await InvoiceRepository().deleteInvoice(_currentInvoice.uuid);
-        try {
-          await ApiClient.instance.deleteInvoice(_currentInvoice.uuid);
-        } catch (_) {
-          // If offline, local deletion already completed
-        }
+        await SyncService.instance.tryDeleteRemoteAndClearTombstone(
+          keyPrefix: 'deleted_invoice_',
+          uuid: _currentInvoice.uuid,
+          remoteDelete: ApiClient.instance.deleteInvoice,
+        );
 
         if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(

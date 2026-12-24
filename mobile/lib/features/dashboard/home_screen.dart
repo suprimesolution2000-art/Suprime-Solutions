@@ -82,16 +82,16 @@ class HomeScreen extends ConsumerWidget {
                 icon = Icons.sync;
                 color = Colors.amberAccent;
                 tip = sync.pendingCount > 0
-                    ? 'Syncing ${sync.pendingCount} bills with cloud...'
+                    ? 'Syncing ${sync.pendingSummaryLabel} with cloud...'
                     : 'Syncing with cloud...';
               } else if (sync.pendingCount > 0) {
                 icon = Icons.cloud_upload_outlined;
                 color = Colors.orangeAccent;
-                tip = '${sync.pendingCount} ${sync.pendingCount == 1 ? "bill" : "bills"} waiting for internet to upload';
+                tip = '${sync.pendingSummaryLabel} waiting for internet to upload';
               } else if (sync.status == SyncStatus.offline) {
                 icon = Icons.cloud_off;
                 color = Colors.grey.shade400;
-                tip = 'Offline mode (all local bills synced)';
+                tip = 'Offline mode (all local data synced)';
               }
 
               return IconButton(
@@ -109,8 +109,8 @@ class HomeScreen extends ConsumerWidget {
                       SnackBar(
                         content: Text(
                           ok
-                              ? (sync.pendingCount == 0 ? 'All bills synced successfully!' : '${sync.pendingCount} bills waiting for internet')
-                              : 'Offline: bills will upload automatically when connected',
+                              ? (sync.pendingCount == 0 ? 'All data synced successfully!' : '${sync.pendingSummaryLabel} waiting for internet')
+                              : 'Offline: changes will upload automatically when connected',
                         ),
                         backgroundColor: ok ? (sync.pendingCount == 0 ? AppColors.paid : Colors.amber.shade800) : Colors.deepOrange,
                         duration: const Duration(seconds: 2),
@@ -229,9 +229,7 @@ class HomeScreen extends ConsumerWidget {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            sync.isSyncing
-                                ? 'Uploading ${sync.pendingCount} local ${sync.pendingCount == 1 ? "bill" : "bills"} to cloud...'
-                                : '${sync.pendingCount} local ${sync.pendingCount == 1 ? "bill is" : "bills are"} saved offline and waiting to upload to cloud.',
+                            sync.pendingBannerText,
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
@@ -259,8 +257,8 @@ class HomeScreen extends ConsumerWidget {
                                   SnackBar(
                                     content: Text(
                                       sync.pendingCount == 0
-                                          ? 'All bills uploaded and synced with cloud!'
-                                          : '${sync.pendingCount} bills saved offline. Cloud server is waking up, please tap SYNC again in a few seconds.',
+                                          ? 'All data uploaded and synced with cloud!'
+                                          : 'Pending (${sync.pendingSummaryLabel}). Cloud server is waking up, please tap SYNC again in a few seconds.',
                                     ),
                                     backgroundColor: sync.pendingCount == 0 ? AppColors.paid : Colors.amber.shade900,
                                     duration: const Duration(seconds: 3),

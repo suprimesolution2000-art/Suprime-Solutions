@@ -480,9 +480,11 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
 
     if (confirmed == true && context.mounted) {
       await CustomerRepository().deleteCustomer(customer.uuid);
-      try {
-        await ApiClient.instance.deleteCustomer(customer.uuid);
-      } catch (_) {}
+      await SyncService.instance.tryDeleteRemoteAndClearTombstone(
+        keyPrefix: 'deleted_customer_',
+        uuid: customer.uuid,
+        remoteDelete: ApiClient.instance.deleteCustomer,
+      );
       if (!mounted) return;
       ref.read(customerListProvider.notifier).fetchCustomers();
       ref.read(dashboardProvider.notifier).refreshSummary();

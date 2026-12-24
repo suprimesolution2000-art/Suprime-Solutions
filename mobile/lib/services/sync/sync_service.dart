@@ -34,6 +34,50 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   int _pendingCount = 0;
   int get pendingCount => _pendingCount;
 
+  int _pendingInvoicesCount = 0;
+  int get pendingInvoicesCount => _pendingInvoicesCount;
+
+  int _pendingPaymentsCount = 0;
+  int get pendingPaymentsCount => _pendingPaymentsCount;
+
+  int _pendingDeletionsCount = 0;
+  int get pendingDeletionsCount => _pendingDeletionsCount;
+
+  /// Human-readable description of what is queued for upload (bills, payments, deletions)
+  String get pendingSummaryLabel {
+    final parts = <String>[];
+    if (_pendingInvoicesCount > 0) {
+      parts.add('$_pendingInvoicesCount ${_pendingInvoicesCount == 1 ? "bill" : "bills"}');
+    }
+    if (_pendingPaymentsCount > 0) {
+      parts.add('$_pendingPaymentsCount ${_pendingPaymentsCount == 1 ? "payment" : "payments"}');
+    }
+    if (_pendingDeletionsCount > 0) {
+      parts.add('$_pendingDeletionsCount ${_pendingDeletionsCount == 1 ? "deletion" : "deletions"}');
+    }
+    if (parts.isEmpty) return '0 items';
+    if (parts.length == 1) return parts.first;
+    if (parts.length == 2) return '${parts[0]} & ${parts[1]}';
+    return '${parts[0]}, ${parts[1]} & ${parts[2]}';
+  }
+
+  String get pendingBannerText {
+    if (_pendingCount <= 0) return 'All local data is synced with cloud.';
+    if (isSyncing) {
+      return 'Uploading $pendingSummaryLabel to cloud...';
+    }
+    if (_pendingInvoicesCount > 0 && _pendingPaymentsCount == 0 && _pendingDeletionsCount == 0) {
+      return '$_pendingInvoicesCount local ${_pendingInvoicesCount == 1 ? "bill is" : "bills are"} saved offline and waiting to upload to cloud.';
+    }
+    return 'Pending cloud sync ($pendingSummaryLabel) waiting for internet.';
+  }
+
+  String get pendingShortStatusText {
+    if (_pendingCount <= 0) return 'Up to date';
+    if (isSyncing) return 'Syncing $pendingSummaryLabel with cloud...';
+    return '$pendingSummaryLabel waiting for internet';
+  }
+
   DateTime? _lastSyncTime;
   DateTime? get lastSyncTime => _lastSyncTime;
 
@@ -99,6 +143,23 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   Future<int> checkPendingQueue() async {
     try {
       final db = await AppDatabase.instance.database;
+
+      // Auto-clean orphaned/invalid payments belonging to cancelled invoices or zero-amount rows
+      await db.rawDelete('''
+        DELETE FROM payments
+        WHERE (amount IS NULL OR amount <= 0)
+           OR EXISTS (
+             SELECT 1 FROM invoices i
+             WHERE i.uuid = payments.invoice_id AND i.status = 'cancelled'
+           )
+      ''');
+
+      // Clean malformed empty tombstones if any exist
+      await db.rawDelete('''
+        DELETE FROM app_settings
+        WHERE key IN ('deleted_invoice_', 'deleted_customer_', 'deleted_product_')
+      ''');
+
       // SYNC-02: Count pending invoices, payments, and offline deletion tombstones
       final invRes = await db.rawQuery('''
         SELECT COUNT(*) as count 
@@ -117,16 +178,69 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
         WHERE key LIKE 'deleted_%'
       ''');
 
-      final invCount = (invRes.first['count'] as int?) ?? 0;
-      final payCount = (payRes.first['count'] as int?) ?? 0;
-      final tombCount = (tombRes.first['count'] as int?) ?? 0;
-      _pendingCount = invCount + payCount + tombCount;
+      _pendingInvoicesCount = int.tryParse(invRes.first['count']?.toString() ?? '') ?? 0;
+      _pendingPaymentsCount = int.tryParse(payRes.first['count']?.toString() ?? '') ?? 0;
+      _pendingDeletionsCount = int.tryParse(tombRes.first['count']?.toString() ?? '') ?? 0;
+      _pendingCount = _pendingInvoicesCount + _pendingPaymentsCount + _pendingDeletionsCount;
       notifyListeners();
       return _pendingCount;
     } catch (e) {
       debugPrint('[SyncService] checkPendingQueue error: $e');
       return _pendingCount;
     }
+  }
+
+  Future<void> clearTombstone(String keyPrefix, String uuid) async {
+    if (uuid.trim().isEmpty) return;
+    try {
+      final db = await AppDatabase.instance.database;
+      await db.delete('app_settings', where: 'key = ?', whereArgs: ['$keyPrefix$uuid']);
+      await checkPendingQueue();
+    } catch (_) {}
+  }
+
+  /// Calls remote delete immediately and clears the offline tombstone when confirmed or already absent
+  Future<void> tryDeleteRemoteAndClearTombstone({
+    required String keyPrefix,
+    required String uuid,
+    required Future<Response> Function(String uuid) remoteDelete,
+  }) async {
+    final cleanUuid = uuid.trim();
+    if (cleanUuid.isEmpty) {
+      await clearTombstone(keyPrefix, uuid);
+      return;
+    }
+    try {
+      await remoteDelete(cleanUuid);
+      await clearTombstone(keyPrefix, cleanUuid);
+    } on DioException catch (dioErr) {
+      final status = dioErr.response?.statusCode;
+      if (status == 400 || status == 403 || status == 404) {
+        await clearTombstone(keyPrefix, cleanUuid);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _flushTombstone(
+    Database db,
+    String key,
+    String prefix,
+    Future<Response> Function(String uuid) remoteDelete,
+  ) async {
+    final uuid = key.replaceFirst(prefix, '').trim();
+    if (uuid.isEmpty) {
+      await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
+      return;
+    }
+    try {
+      await remoteDelete(uuid);
+      await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
+    } on DioException catch (dioErr) {
+      final status = dioErr.response?.statusCode;
+      if (status == 400 || status == 403 || status == 404) {
+        await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
+      }
+    } catch (_) {}
   }
 
   void stopSync() {
@@ -154,8 +268,8 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
     _isSyncing = true;
     _status = SyncStatus.syncing;
     _statusMessage = _pendingCount > 0
-        ? 'Syncing $_pendingCount bills with cloud...'
-        : 'Syncing bills with cloud...';
+        ? 'Syncing $pendingSummaryLabel with cloud...'
+        : 'Syncing with cloud...';
     notifyListeners();
 
     try {
@@ -176,14 +290,10 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       await checkPendingQueue();
       if (ok) {
         _status = _pendingCount > 0 ? SyncStatus.offline : SyncStatus.synced;
-        _statusMessage = _pendingCount > 0
-            ? '$_pendingCount bills waiting for internet'
-            : 'Up to date';
+        _statusMessage = _pendingCount > 0 ? pendingShortStatusText : 'Up to date';
       } else {
         _status = SyncStatus.offline;
-        _statusMessage = _pendingCount > 0
-            ? '$_pendingCount bills waiting for internet'
-            : 'Offline mode';
+        _statusMessage = _pendingCount > 0 ? pendingShortStatusText : 'Offline mode';
       }
       notifyListeners();
       return ok;
@@ -191,9 +301,7 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint('[SyncService] Sync error: $e');
       await checkPendingQueue();
       _status = SyncStatus.offline;
-      _statusMessage = _pendingCount > 0
-          ? '$_pendingCount bills waiting for internet'
-          : 'Offline mode';
+      _statusMessage = _pendingCount > 0 ? pendingShortStatusText : 'Offline mode';
       notifyListeners();
       return false;
     } finally {
@@ -201,6 +309,7 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       await checkPendingQueue();
       if (_status == SyncStatus.syncing) {
         _status = _pendingCount > 0 ? SyncStatus.offline : SyncStatus.synced;
+        _statusMessage = _pendingCount > 0 ? pendingShortStatusText : 'Up to date';
         notifyListeners();
       }
     }
@@ -268,60 +377,43 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
         'active': p['active'] == 1 || p['active'] == true,
       }).toList();
 
-      // Collect payments (only un-synced payments unless forceFullSync)
+      // Collect payments (only un-synced valid payments unless forceFullSync)
       final localPayments = forceFullSync
-          ? await db.query('payments')
-          : await db.query('payments', where: "sync_status != 'synced' OR sync_status IS NULL");
-      final paymentsToPush = localPayments.map((p) => {
-        'uuid': p['uuid'],
-        'invoiceId': p['invoice_id'],
-        'invoiceNumber': p['invoice_number'],
-        'customerId': p['customer_id'],
-        'customerName': p['customer_name'],
-        'amount': p['amount'],
-        'paymentMethod': p['payment_method'],
-        'referenceNumber': p['reference_number'] ?? '',
-        'paymentDate': p['payment_date'],
-        'notes': p['notes'] ?? '',
-        'receivedBy': p['received_by'] ?? 'Admin',
-        'deviceId': p['device_id'] ?? deviceId,
-      }).toList();
+          ? await db.query('payments', where: 'amount > 0')
+          : await db.query('payments', where: "(sync_status != 'synced' OR sync_status IS NULL) AND amount > 0");
+      final paymentsToPush = localPayments.map((p) {
+        final rawUuid = (p['uuid'] ?? '').toString().trim();
+        final rawInvId = (p['invoice_id'] ?? '').toString().trim();
+        final rawInvNum = (p['invoice_number'] ?? '').toString().trim();
+        final rawCustId = (p['customer_id'] ?? '').toString().trim();
+        final rawCustName = (p['customer_name'] ?? '').toString().trim();
+        final rawRecvBy = (p['received_by'] ?? '').toString().trim();
+        return {
+          'uuid': rawUuid,
+          'invoiceId': rawInvId.isNotEmpty ? rawInvId : 'unlinked-$rawUuid',
+          'invoiceNumber': rawInvNum.isNotEmpty ? rawInvNum : 'N/A',
+          'customerId': rawCustId.isNotEmpty ? rawCustId : 'cust-$rawUuid',
+          'customerName': rawCustName.isNotEmpty ? rawCustName : 'Walk-in Customer',
+          'amount': p['amount'],
+          'paymentMethod': p['payment_method'] ?? 'cash',
+          'referenceNumber': p['reference_number'] ?? '',
+          'paymentDate': p['payment_date'],
+          'notes': p['notes'] ?? '',
+          'receivedBy': rawRecvBy.isNotEmpty ? rawRecvBy : 'Admin',
+          'deviceId': ((p['device_id'] ?? '').toString().trim().isNotEmpty) ? p['device_id'] : deviceId,
+        };
+      }).where((p) => (p['uuid'] as String).isNotEmpty).toList();
 
       // Process pending cloud deletions (tombstones recorded while offline)
-      // If 403 Forbidden (not allowed for role) or 404 (already deleted), delete tombstone to avoid infinite sync loops (S11)
-      final allSettings = await db.query('app_settings');
-      for (final s in allSettings) {
+      final pendingTombstones = await db.query('app_settings', where: "key LIKE 'deleted_%'");
+      for (final s in pendingTombstones) {
         final key = s['key'] as String;
         if (key.startsWith('deleted_invoice_')) {
-          final uuid = key.replaceFirst('deleted_invoice_', '');
-          try {
-            await ApiClient.instance.deleteInvoice(uuid);
-            await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-          } on DioException catch (dioErr) {
-            if (dioErr.response?.statusCode == 403 || dioErr.response?.statusCode == 404) {
-              await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-            }
-          } catch (_) {}
+          await _flushTombstone(db, key, 'deleted_invoice_', ApiClient.instance.deleteInvoice);
         } else if (key.startsWith('deleted_customer_')) {
-          final uuid = key.replaceFirst('deleted_customer_', '');
-          try {
-            await ApiClient.instance.deleteCustomer(uuid);
-            await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-          } on DioException catch (dioErr) {
-            if (dioErr.response?.statusCode == 403 || dioErr.response?.statusCode == 404) {
-              await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-            }
-          } catch (_) {}
+          await _flushTombstone(db, key, 'deleted_customer_', ApiClient.instance.deleteCustomer);
         } else if (key.startsWith('deleted_product_')) {
-          final uuid = key.replaceFirst('deleted_product_', '');
-          try {
-            await ApiClient.instance.deleteProduct(uuid);
-            await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-          } on DioException catch (dioErr) {
-            if (dioErr.response?.statusCode == 403 || dioErr.response?.statusCode == 404) {
-              await db.delete('app_settings', where: 'key = ?', whereArgs: [key]);
-            }
-          } catch (_) {}
+          await _flushTombstone(db, key, 'deleted_product_', ApiClient.instance.deleteProduct);
         }
       }
 
@@ -442,6 +534,7 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
               where: 'uuid = ?',
               whereArgs: [serverInv.uuid],
             );
+            await db.delete('payments', where: 'invoice_id = ?', whereArgs: [serverInv.uuid]);
             continue;
           }
 
